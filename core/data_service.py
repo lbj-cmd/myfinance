@@ -86,8 +86,12 @@ class DataService:
                 if isinstance(data['date'], str):
                     data['date'] = datetime.fromisoformat(data['date'])
 
-            transactions = [TransactionDB(**data) for data in transactions_data]
-            self.db.bulk_save_objects(transactions)
+            transactions = []
+            for data in transactions_data:
+                transaction = TransactionDB(**data)
+                self.db.add(transaction)
+                transactions.append(transaction)
+            
             self.db.commit()
             # 刷新所有对象以获取ID
             for transaction in transactions:

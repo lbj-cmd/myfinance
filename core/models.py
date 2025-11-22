@@ -108,6 +108,26 @@ class TransactionCreate(BaseModel):
             raise ValueError("type must be either 'income' or 'expense'")
         return v
 
+    @field_validator('merchant', mode='before')
+    def merchant_must_not_be_empty(cls, v: Optional[str]) -> Optional[str]:
+        """验证商家名称如果提供则不能为空"""
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        return v
+
+    @field_validator('notes', mode='before')
+    def notes_must_not_be_empty(cls, v: Optional[str]) -> Optional[str]:
+        """验证备注如果提供则不能为空"""
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        return v
+
 
 class TransactionUpdate(BaseModel):
     """更新交易的请求模型"""

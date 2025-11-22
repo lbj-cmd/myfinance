@@ -1,9 +1,10 @@
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTableView, 
-                               QPushButton, QSpinBox, QComboBox, QFrame, QAbstractItemView)
-from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QSortFilterProxyModel
+                               QPushButton, QSpinBox, QComboBox, QFrame, QAbstractItemView, QDateEdit)
+from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QSortFilterProxyModel, QDate
 from PySide6.QtGui import QFont, QColor
 from utils.theme_manager import ThemeManager
-from utils.mock_data_generator import MockDataGenerator
+from core.data_service import DataService
+from ui.export_csv_dialog import ExportCSVDialog
 from components.currency_delegate import CurrencyDelegate
 
 class LedgerPage(QWidget):
@@ -18,13 +19,22 @@ class LedgerPage(QWidget):
         self.page_size = 20
         self.total_pages = 0
         
+        # Filter settings
+        self.start_date = None
+        self.end_date = None
+        self.transaction_type = None
+        
+        # Initialize data service
+        self.data_service = DataService()
         # Initialize data
-        self.mock_data = MockDataGenerator.generate_transactions(100)
-        self.total_items = len(self.mock_data)
-        self.total_pages = (self.total_items + self.page_size - 1) // self.page_size
+        self.transactions = []
+        self.total_items = 0
         
         # Initialize UI
         self.init_ui()
+        
+        # Then load transactions
+        self.load_transactions()
         
     def init_ui(self):
         """Initialize ledger UI"""
@@ -42,12 +52,44 @@ class LedgerPage(QWidget):
         # Spacer
         header_layout.addStretch()
         
+        # Date filters
+        date_layout = QHBoxLayout()
+        date_layout.setSpacing(10)
+        
+        start_date_label = QLabel("开始日期:")
+        start_date_label.setFont(QFont("Microsoft YaHei", 9))
+        date_layout.addWidget(start_date_label)
+        
+        self.start_date_edit = QDateEdit()
+        self.start_date_edit.setCalendarPopup(True)
+        self.start_date_edit.setFont(QFont("Microsoft YaHei", 9))
+        self.start_date_edit.dateChanged.connect(self.on_date_filter_change)
+        date_layout.addWidget(self.start_date_edit)
+        
+        end_date_label = QLabel("结束日期:")
+        end_date_label.setFont(QFont("Microsoft YaHei", 9))
+        date_layout.addWidget(end_date_label)
+        
+        self.end_date_edit = QDateEdit()
+        self.end_date_edit.setCalendarPopup(True)
+        self.end_date_edit.setFont(QFont("Microsoft YaHei", 9))
+        self.end_date_edit.dateChanged.connect(self.on_date_filter_change)
+        date_layout.addWidget(self.end_date_edit)
+        
+        header_layout.addLayout(date_layout)
+        
         # Filter dropdown
         self.filter_combo = QComboBox()
         self.filter_combo.addItems(["全部", "收入", "支出"])
         self.filter_combo.setFont(QFont("Microsoft YaHei", 9))
         self.filter_combo.currentTextChanged.connect(self.on_filter_change)
         header_layout.addWidget(self.filter_combo)
+        
+        # Export button
+        self.export_button = QPushButton("导出CSV")
+        self.export_button.setFont(QFont("Microsoft YaHei", 9))
+        self.export_button.clicked.connect(self.on_export_csv)
+        header_layout.addWidget(self.export_button)
         
         layout.addLayout(header_layout)
         
@@ -66,7 +108,7 @@ class LedgerPage(QWidget):
         self.table_view.setColumnWidth(4, 100)  # Type
         
         # Create model and proxy
-        self.model = LedgerTableModel(self.mock_data)
+        self.model = LedgerTableModel(self.transactions)
         self.proxy_model = QSortFilterProxyModel()
         self.proxy_model.setSourceModel(self.model)
         self.table_view.setModel(self.proxy_model)
@@ -124,30 +166,88 @@ class LedgerPage(QWidget):
     def on_filter_change(self, filter_text: str):
         """Handle filter dropdown changes"""
         if filter_text == "全部":
-            self.proxy_model.setFilterRegExp("")
+            self.transaction_type = None
         else:
-            self.proxy_model.setFilterRegExp(filter_text)
-            self.proxy_model.setFilterKeyColumn(4)  # Filter by type column
+            self.transaction_type = "income" if filter_text == "收入" else "expense"
+        # Reload transactions with new filter
+        self.current_page = 1
+        self.load_transactions()
             
     def on_page_size_change(self, size: int):
         """Handle page size changes"""
         self.page_size = size
-        self.total_pages = (self.total_items + self.page_size - 1) // self.page_size
         self.current_page = 1
-        self.update_pagination()
+        self.load_transactions()
         
     def on_prev_page(self):
         """Go to previous page"""
         if self.current_page > 1:
             self.current_page -= 1
-            self.update_pagination()
+            self.load_transactions()
             
     def on_next_page(self):
         """Go to next page"""
         if self.current_page < self.total_pages:
             self.current_page += 1
+            self.load_transactions()
+            
+    def on_date_filter_change(self, date: QDate):
+        """Handle date filter changes"""
+        self.current_page = 1
+        self.load_transactions()
+    
+    def load_transactions(self):
+        """Load transactions from data service with filters and pagination"""
+        try:
+            # Convert QDate to datetime
+            start_date = self.start_date_edit.date().toPython() if self.start_date_edit.date().isValid() else None
+            end_date = self.end_date_edit.date().toPython() if self.end_date_edit.date().isValid() else None
+            
+            # Get transaction type filter
+            type_filter = None
+            if self.filter_combo.currentText() == "收入":
+                type_filter = "income"
+            elif self.filter_combo.currentText() == "支出":
+                type_filter = "expense"
+            
+            # Load transactions from data service
+            transactions, self.total_items = self.data_service.get_transactions(
+                start_date=start_date,
+                end_date=end_date,
+                type=type_filter,
+                page=self.current_page,
+                page_size=self.page_size
+            )
+            
+            # Convert to dictionary format for the model
+            transaction_dicts = []
+            for t in transactions:
+                transaction_dicts.append({
+                    'date': t.date.strftime('%Y-%m-%d'),
+                    'category': t.category,
+                    'description': t.description,
+                    'amount': t.amount if t.type == 'income' else -t.amount,
+                    'type': '收入' if t.type == 'income' else '支出'
+                })
+            
+            self.total_pages = (self.total_items + self.page_size - 1) // self.page_size
+            
+            # Update model
+            self.model = LedgerTableModel(transaction_dicts)
+            self.proxy_model.setSourceModel(self.model)
+            self.table_view.setModel(self.proxy_model)
+            
+            # Update pagination UI
             self.update_pagination()
             
+        except Exception as e:
+            print(f"加载交易记录失败: {str(e)}")
+    
+    def on_export_csv(self):
+        """Open export CSV dialog"""
+        dialog = ExportCSVDialog(self)
+        dialog.exec()
+    
     def update_pagination(self):
         """Update pagination UI"""
         # Update page info
@@ -156,13 +256,6 @@ class LedgerPage(QWidget):
         # Update button states
         self.prev_button.setEnabled(self.current_page > 1)
         self.next_button.setEnabled(self.current_page < self.total_pages)
-        
-        # Update table display
-        start_idx = (self.current_page - 1) * self.page_size
-        end_idx = min(start_idx + self.page_size, self.total_items)
-        
-        # Note: In a real application, you would fetch only the necessary data
-        # For mock data, we're showing all data and letting the proxy handle filtering
         
     def update_theme(self):
         """Update ledger styles when theme changes"""

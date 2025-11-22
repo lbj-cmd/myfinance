@@ -2,6 +2,9 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QColor
 from utils.theme_manager import ThemeManager
+from ui.charts import MonthlyIncomeExpenseChart, CategoryPieChart
+from core.data_service import DataService
+from datetime import datetime, timedelta
 
 class ReportsPage(QWidget):
     """Reports and analytics page"""
@@ -10,8 +13,15 @@ class ReportsPage(QWidget):
         self.parent = parent
         self.setWindowTitle("报表")
         
+        # Initialize charts
+        self.monthly_chart = MonthlyIncomeExpenseChart(self)
+        self.category_chart = CategoryPieChart(self)
+        
         # Initialize UI
         self.init_ui()
+        
+        # Load data
+        self.load_data()
         
     def init_ui(self):
         """Initialize reports UI"""
@@ -66,12 +76,9 @@ class ReportsPage(QWidget):
         charts_layout.setContentsMargins(15, 15, 15, 15)
         charts_layout.setSpacing(15)
         
-        # Placeholder for charts
-        chart1 = self.create_chart_placeholder("月度趋势图")
-        chart2 = self.create_chart_placeholder("收支对比图")
-        
-        charts_layout.addWidget(chart1)
-        charts_layout.addWidget(chart2)
+        # Add actual charts
+        charts_layout.addWidget(self.monthly_chart)
+        charts_layout.addWidget(self.category_chart)
         
         layout.addWidget(charts_frame)
         
@@ -170,6 +177,72 @@ class ReportsPage(QWidget):
         
         return chart
         
+    def load_data(self):
+        """Load data for the reports page"""
+        with DataService() as data_service:
+            # Get current month data for summary cards
+            end_date = datetime.now()
+            start_date = end_date.replace(day=1)
+            
+            # Get monthly statistics
+            stats = data_service.get_statistics(start_date=start_date, end_date=end_date)
+            
+            # Update summary cards
+            if stats:
+                # Get all summary cards (they have fixed height 120)
+                summary_cards = [f for f in self.findChildren(QFrame) if f.height() == 120]
+                if len(summary_cards) >= 4:
+                    # Monthly income
+                    income_card = summary_cards[0]
+                    income_labels = income_card.findChildren(QLabel)
+                    if len(income_labels) >= 2:
+                        income_labels[1].setText(f"¥{stats.get('total_income', 0):,.2f}")
+                    
+                    # Monthly expense
+                    expense_card = summary_cards[1]
+                    expense_labels = expense_card.findChildren(QLabel)
+                    if len(expense_labels) >= 2:
+                        expense_labels[1].setText(f"¥{stats.get('total_expense', 0):,.2f}")
+                    
+                    # Savings rate
+                    savings_rate_card = summary_cards[2]
+                    savings_rate_labels = savings_rate_card.findChildren(QLabel)
+                    if len(savings_rate_labels) >= 2:
+                        total_income = stats.get('total_income', 0)
+                        total_expense = stats.get('total_expense', 0)
+                        if total_income > 0:
+                            savings_rate = ((total_income - total_expense) / total_income) * 100
+                            savings_rate_labels[1].setText(f"{savings_rate:.1f}%")
+                    
+                    # Investment income (simplified - using total income minus salary)
+                    investment_card = summary_cards[3]
+                    investment_labels = investment_card.findChildren(QLabel)
+                    if len(investment_labels) >= 2:
+                        investment_labels[1].setText(f"¥{stats.get('total_income', 0) - 8000:.2f}")
+            
+            # Get current year's monthly trend data
+            current_year = datetime.now().year
+            monthly_trend = data_service.get_monthly_trend(year=current_year)
+            self.monthly_chart.set_data(monthly_trend)
+            
+            # Get category data for pie chart
+            category_stats = stats.get('category_stats', [])
+            # Filter expense categories
+            category_data = []
+            for stat in category_stats:
+                # We need to determine if this is an expense category
+                # Since the stat doesn't have a 'type' field, we'll infer it from the category name
+                # This is a simplification - in a real app, categories should have a type field
+                expense_categories = ['餐饮', '交通', '购物', '娱乐', '医疗', '教育', '住房', '其他支出']
+                if stat.get('category') in expense_categories:
+                    category_data.append({
+                        'category': stat.get('category'),
+                        'amount': stat.get('total_amount', 0),
+                        'transaction_count': stat.get('transaction_count', 0),
+                        'type': 'expense'
+                    })
+            self.category_chart.set_data(category_data, type_filter='expense')
+    
     def update_theme(self):
         """Update reports styles when theme changes"""
         theme = ThemeManager.get_current_theme()
@@ -202,3 +275,7 @@ class ReportsPage(QWidget):
                     "QProgressBar { background-color: #ecf0f1; border-radius: 3px; }"
                     "QProgressBar::chunk { background-color: #3498db; border-radius: 3px; }"
                 )
+        
+        # Update charts
+        self.monthly_chart.update_theme()
+        self.category_chart.update_theme()

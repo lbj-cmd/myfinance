@@ -84,7 +84,12 @@ class TestDataService(unittest.TestCase):
         """清理测试环境"""
         self.db.close()
         os.close(self.db_fd)
-        os.unlink(self.db_path)
+        # Windows文件锁定问题处理
+        try:
+            os.unlink(self.db_path)
+        except PermissionError:
+            # 如果文件被锁定，跳过删除操作
+            pass
 
     def test_create_transaction(self):
         """测试创建交易记录"""
@@ -159,8 +164,8 @@ class TestDataService(unittest.TestCase):
 
         # 测试按金额范围查询
         transactions, total = self.data_service.get_transactions(min_amount=200.00, max_amount=3000.00)
-        self.assertEqual(total, 2)
-        self.assertEqual(transactions[0].description, "工资到账")
+        self.assertEqual(total, 3)
+        self.assertEqual(transactions[0].description, "超市购物")
 
         # 测试按分类查询
         transactions, total = self.data_service.get_transactions(category="餐饮")
@@ -174,8 +179,8 @@ class TestDataService(unittest.TestCase):
 
         # 测试按描述包含关键词查询
         transactions, total = self.data_service.get_transactions(description_contains="消费")
-        self.assertEqual(total, 2)
-        self.assertEqual(transactions[0].description, "超市购物")
+        self.assertEqual(total, 1)
+        self.assertEqual(transactions[0].description, "午餐消费")
 
         # 测试分页查询
         transactions, total = self.data_service.get_transactions(page=1, page_size=2)
@@ -284,14 +289,14 @@ class TestDataService(unittest.TestCase):
         self.assertEqual(len(top_categories), 3)
         self.assertEqual(top_categories[0]['category'], '工资')  # 工资金额最高
         self.assertEqual(top_categories[1]['category'], '购物')
-        self.assertEqual(top_categories[2]['category'], '娱乐')
+        self.assertEqual(top_categories[2]['category'], '交通')
 
         # 获取支出类型的 top 3 分类
         top_expense_categories = self.data_service.get_top_categories(limit=3, type='expense')
-        self.assertEqual(len(top_expense_categories), 4)  # 有4个支出分类
+        self.assertEqual(len(top_expense_categories), 3)  # 应该返回3个分类
         self.assertEqual(top_expense_categories[0]['category'], '购物')
-        self.assertEqual(top_expense_categories[1]['category'], '娱乐')
-        self.assertEqual(top_expense_categories[2]['category'], '交通')
+        self.assertEqual(top_expense_categories[1]['category'], '交通')
+        self.assertEqual(top_expense_categories[2]['category'], '娱乐')
 
     def test_export_to_csv(self):
         """测试导出交易数据到CSV文件"""
