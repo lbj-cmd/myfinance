@@ -1,206 +1,358 @@
 import pandas as pd
 import numpy as np
-from datetime import datetime
-from typing import List, Dict, Tuple
-from .models import Transaction, TransactionType, Category
+from datetime import datetime, date
+from typing import List, Tuple, Optional, Dict
+from .models import Transaction, TransactionCreate
 import re
+import logging
 
-# 关键词分类映射
-CATEGORY_KEYWORDS: Dict[Category, List[str]] = {
-    # 收入类
-    '工资': ['工资', 'salary', 'Salary', 'SALARY'],
-    '奖金': ['奖金', 'bonus', 'Bonus', 'BONUS', '绩效', '提成'],
-    '投资收益': ['股息', '分红', '利息', '投资', '收益', 'return', 'Return'],
-    '兼职': ['兼职', 'part-time', 'Part-time', 'PART-TIME', '副业'],
-    '其他收入': ['收入', '进账', 'received', 'Received'],
-    # 支出类
-    '餐饮': ['餐饮', '吃饭', '午餐', '晚餐', '早餐', '外卖', '餐厅', '饭店', 'food', 'Food'],
-    '交通': ['交通', '地铁', '公交', '出租车', '打车', '加油', '油费', 'car', 'Car', 'traffic'],
-    '购物': ['购物', '淘宝', '京东', '天猫', '超市', '商场', '买东西', 'shopping', 'Shopping'],
-    '娱乐': ['娱乐', '电影', '音乐', '游戏', '旅游', '度假', '娱乐', 'entertainment', 'Entertainment'],
-    '医疗': ['医疗', '医院', '诊所', '药品', '看病', 'medical', 'Medical'],
-    '教育': ['教育', '学费', '培训', '课程', '学习', 'education', 'Education'],
-    '住房': ['房租', '房贷', '住房', 'rent', 'Rent', 'mortgage', 'Mortgage'],
-    '水电费': ['水费', '电费', '水电', 'utility', 'Utility'],
-    '通讯费': ['话费', '手机费', '宽带', '通讯', 'communication', 'Communication'],
-    '其他支出': ['支出', '消费', '花费', 'expense', 'Expense'],
-    # 转账类
-    '转入': ['转入', 'transfer in', 'Transfer In'],
-    '转出': ['转出', 'transfer out', 'Transfer Out']
+# 设置日志
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+# 分类关键词映射表
+CATEGORY_KEYWORDS: Dict[str, List[str]] = {
+    '餐饮': ['餐饮', '吃饭', '午餐', '晚餐', '早餐', '快餐', '餐厅', '饭店', '酒楼', '面馆', '火锅', '烧烤', '奶茶', '咖啡', '饮品'],
+    '交通': ['交通', '地铁', '公交', '出租车', '打车', '滴滴', '共享单车', '地铁卡', '公交卡', '加油', '汽油', '柴油', '停车费', '过路费'],
+    '购物': ['购物', '超市', '商场', '便利店', '淘宝', '京东', '拼多多', '网购', '电商', '服装店', '化妆品', '电子产品', '家电'],
+    '娱乐': ['娱乐', '电影', '演唱会', '音乐会', 'KTV', '酒吧', '游戏', '网吧', '旅游', '景点', '门票', '度假'],
+    '医疗': ['医疗', '医院', '诊所', '药店', '药品', '挂号费', '检查费', '治疗费', '手术费'],
+    '教育': ['教育', '学费', '培训费', '书本费', '教材', '辅导班', '兴趣班', '学校', '幼儿园', '大学'],
+    '住房': ['住房', '房租', '房贷', '水电费', '物业费', '暖气费', '燃气费', '维修费', '装修费'],
+    '通讯': ['通讯', '手机费', '电话费', '宽带费', '上网费', '流量费', '手机话费'],
+    '工资': ['工资', '薪水', '奖金', '提成', '绩效', '年终奖'],
+    '投资': ['投资', '股票', '基金', '债券', '理财', '收益', '股息', '分红'],
+    '其他': ['其他', '杂项', '未知', '未分类']
 }
 
-class ETLServices:
-    """ETL服务类，处理数据导入、清洗和转换"""
+# 账户关键词映射表
+ACCOUNT_KEYWORDS: Dict[str, List[str]] = {
+    '银行卡': ['银行卡', '储蓄卡', '借记卡', '信用卡'],
+    '微信': ['微信', '微信支付', 'WeChat', 'wechat'],
+    '支付宝': ['支付宝', 'Alipay', 'alipay'],
+    '现金': ['现金', 'Cash', 'cash'],
+    '其他': ['其他', '未知']
+}
 
-    @staticmethod
-    def clean_csv_data(file_path: str) -> pd.DataFrame:
-        """
-        清洗CSV文件中的脏数据
-        :param file_path: CSV文件路径
-        :return: 清洗后的DataFrame
-        """
-        # 读取CSV文件
-        df = pd.read_csv(file_path)
+class ETLServiceng:
+    """数据导入服务"""
 
-        # 1. 处理缺失值
-        # 删除关键列（日期、金额）缺失的行
-        df = df.dropna(subset=['date', 'amount'])
+    def __init__(self):
+        self.category_keywords = CATEGORY_KEYWORDS
+        self.account_keywords = ACCOUNT_KEYWORDS
 
-        # 2. 标准化列名
-        df.columns = df.columns.str.strip().str.lower().str.replace(' ', '_')
+    def clean_amount(self, amount_str: str) -> Optional[float]:
+        """清洗金额字段，去除非数字字符并转换为float"""
+        if pd.isna(amount_str):
+            return None
 
-        # 3. 清洗日期列
-        df['date'] = pd.to_datetime(df['date'], errors='coerce')
-        # 删除日期无效的行
-        df = df.dropna(subset=['date'])
+        # 去除金额中的非数字字符（保留小数点和负号）
+        cleaned = re.sub(r'[^-\d.]', '', str(amount_str))
 
-        # 4. 清洗金额列
-        # 移除金额中的非数字字符（如¥, $, 逗号等）
-        df['amount'] = df['amount'].astype(str).str.replace(r'[^\d.-]', '', regex=True)
-        df['amount'] = pd.to_numeric(df['amount'], errors='coerce')
-        # 删除金额无效或非正数的行
-        df = df.dropna(subset=['amount'])
-        df = df[df['amount'] > 0]
+        # 处理多个小数点的情况
+        if cleaned.count('.') > 1:
+            cleaned = cleaned.split('.')[0] + '.' + ''.join(cleaned.split('.')[1:])
 
-        # 5. 清洗描述列
-        if 'description' in df.columns:
-            df['description'] = df['description'].fillna('').astype(str).str.strip()
-        else:
-            df['description'] = ''
+        try:
+            amount = float(cleaned)
+            # 确保金额为正数（支出会在类型中体现）
+            return abs(amount)
+        except (ValueError, TypeError):
+            return None
 
-        # 6. 清洗账户列
-        if 'account' in df.columns:
-            df['account'] = df['account'].fillna('').astype(str).str.strip()
-            # 删除账户为空的行
-            df = df[df['account'] != '']
-        else:
-            # 如果没有账户列，默认设置为'默认账户'
-            df['account'] = '默认账户'
+    def clean_date(self, date_str: str) -> Optional[datetime]:
+        """清洗日期字段，尝试多种日期格式转换"""
+        if pd.isna(date_str):
+            return None
 
-        # 7. 处理交易类型
-        if 'type' in df.columns:
-            df['type'] = df['type'].astype(str).str.strip().str.lower()
-            # 只保留有效的交易类型
-            df = df[df['type'].isin(['income', 'expense', 'transfer'])]
-        else:
-            # 如果没有类型列，根据金额符号判断（正数为收入，负数为支出，但我们已经确保金额为正）
-            # 这里默认设置为expense，用户可以后续修改
-            df['type'] = 'expense'
+        date_str = str(date_str).strip()
 
-        # 8. 重置索引
+        # 尝试常见的日期格式
+        date_formats = [
+            '%Y-%m-%d', '%Y/%m/%d', '%Y.%m.%d',
+            '%m-%d-%Y', '%m/%d/%Y', '%m.%d.%Y',
+            '%d-%m-%Y', '%d/%m/%Y', '%d.%m.%Y',
+            '%Y-%m-%d %H:%M:%S', '%Y/%m/%d %H:%M:%S',
+            '%Y-%m-%d %H:%M', '%Y/%m/%d %H:%M',
+            '%m/%d/%Y %H:%M:%S', '%m/%d/%Y %H:%M',
+            '%d/%m/%Y %H:%M:%S', '%d/%m/%Y %H:%M',
+        ]
+
+        for fmt in date_formats:
+            try:
+                return datetime.strptime(date_str, fmt)
+            except (ValueError, TypeError):
+                continue
+
+        # 尝试处理相对日期（如"今天"、"昨天"等）
+        try:
+            if '今天' in date_str or '今日' in date_str:
+                return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+            elif '昨天' in date_str or '昨日' in date_str:
+                return (datetime.now() - pd.Timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            elif '前天' in date_str:
+                return (datetime.now() - pd.Timedelta(days=2)).replace(hour=0, minute=0, second=0, microsecond=0)
+        except Exception:
+            pass
+
+        return None
+
+    def clean_description(self, description: str) -> Optional[str]:
+        """清洗描述字段，去除多余空格和特殊字符"""
+        if pd.isna(description):
+            return None
+
+        description = str(description).strip()
+        # 去除多余的空格和特殊字符
+        description = re.sub(r'\s+', ' ', description)
+        description = re.sub(r'[\r\n\t]', ' ', description)
+        # 去除特殊字符（保留中文、英文、数字和常见标点）
+        description = re.sub(r'[^一-龥a-zA-Z0-9.,;:!?\-\s！@#$%^&*()]', '', description)
+
+        return description if description else None
+
+    def auto_classify(self, description: str) -> str:
+        """基于关键词自动分类"""
+        if not description:
+            return '其他'
+
+        description = description.lower()
+
+        # 优先匹配精确关键词
+        for category, keywords in self.category_keywords.items():
+            for keyword in keywords:
+                if keyword in description:
+                    return category
+
+        # 如果没有匹配到，返回'其他'
+        return '其他'
+
+    def auto_detect_account(self, description: str) -> str:
+        """基于关键词自动检测账户类型"""
+        if not description:
+            return '其他'
+
+        description = description.lower()
+
+        # 优先匹配精确关键词
+        for account, keywords in self.account_keywords.items():
+            for keyword in keywords:
+                if keyword in description:
+                    return account
+
+        # 如果没有匹配到，返回'其他'
+        return '其他'
+
+    def auto_detect_transaction_type(self, amount: float, description: str) -> str:
+        """自动检测交易类型（收入或支出）"""
+        # 通常情况下，金额为正，但需要根据描述判断
+        if pd.isna(amount) or amount <= 0:
+            return 'expense'
+
+        description = description.lower() if description else ''
+
+        # 收入关键词
+        income_keywords = ['工资', '薪水', '奖金', '提成', '绩效', '年终奖', '投资收益', '股票收益', '股息', '分红', '退款', '还款', '转入']
+        for keyword in income_keywords:
+            if keyword in description:
+                return 'income'
+
+        # 支出关键词
+        expense_keywords = ['消费', '支出', '付款', '转账', '缴费', '扣除', '手续费', '服务费', '税费']
+        for keyword in expense_keywords:
+            if keyword in description:
+                return 'expense'
+
+        # 默认判断：金额较大可能是收入，较小可能是支出
+        # 这里只是简单的判断，实际应用中可能需要更复杂的逻辑
+        return 'income' if amount > 2000 else 'expense'
+
+    def extract_merchant(self, description: str) -> Optional[str]:
+        """从描述中提取商家名称"""
+        if not description:
+            return None
+
+        # 移除所有星号
+        description = description.replace('*', '')
+
+        # 常见的交易动词，用于分割商家名称和交易类型
+        transaction_verbs = ['消费', '付款', '交易', '支出', '转账', '缴费', '支付']
+
+        # 尝试分割描述，提取商家名称
+        for verb in transaction_verbs:
+            if verb in description:
+                # 分割描述，取动词前面的部分作为商家名称
+                merchant = description.split(verb)[0].strip()
+                if merchant and len(merchant) >= 1 and merchant not in ['微信', '支付宝', '银行卡', '财付通', '余额宝']:
+                    # 如果提取出的商家名称是"未知"，则返回原描述
+                    if merchant == "未知":
+                        return description.strip()
+                    return merchant
+
+        # 尝试分割斜杠、竖线等特殊字符
+        special_chars = ['/', '|', '\\']
+        for char in special_chars:
+            if char in description:
+                merchant = description.split(char)[0].strip()
+                if merchant and len(merchant) >= 1 and merchant not in ['微信', '支付宝', '银行卡', '财付通', '余额宝']:
+                    return merchant
+
+        # 尝试提取连续的非空格字符作为商家名称
+        import re
+        match = re.search(r'^([^\s]+)', description)
+        if match:
+            merchant = match.group(1).strip()
+            if merchant and len(merchant) >= 1 and merchant not in ['微信', '支付宝', '银行卡', '财付通', '余额宝']:
+                return merchant
+
+        # 检查是否包含交易动词但前面无有效商家名
+        for verb in transaction_verbs:
+            if verb in description and len(description) > len(verb):
+                # 如果动词不是在开头，尝试取整个描述
+                return description.strip()
+
+        # 如果没有匹配到，返回描述的前20个字符作为商家名称
+        return description[:20] if len(description) > 20 else description
+
+    def clean_dataframe(self, df: pd.DataFrame, column_mapping: Dict[str, str]) -> pd.DataFrame:
+        """清洗整个DataFrame"""
+        # 重命名列
+        df = df.rename(columns=column_mapping)
+
+        # 删除原始的'分类'和'账户'列（如果存在）
+        if '分类' in df.columns:
+            df = df.drop('分类', axis=1)
+        if '账户' in df.columns:
+            df = df.drop('账户', axis=1)
+
+        # 确保必要的列存在
+        required_columns = ['date', 'amount', 'description']
+        for col in required_columns:
+            if col not in df.columns:
+                raise ValueError(f"缺少必要的列: {col}")
+
+        # 清洗日期
+        df['date'] = df['date'].apply(self.clean_date)
+
+        # 清洗金额
+        df['amount'] = df['amount'].apply(self.clean_amount)
+
+        # 清洗描述
+        df['description'] = df['description'].apply(self.clean_description)
+
+        # 自动分类
+        df['category'] = df['description'].apply(self.auto_classify)
+
+        # 自动检测账户
+        df['account'] = df['description'].apply(self.auto_detect_account)
+
+        # 自动检测交易类型
+        df['type'] = df.apply(lambda row: self.auto_detect_transaction_type(row['amount'], row['description']), axis=1)
+
+        # 提取商家
+        df['merchant'] = df['description'].apply(self.extract_merchant)
+
+        # 去除无效数据
+        df = df.dropna(subset=['date', 'amount', 'description'])
+
+        # 去除重复数据
+        df = df.drop_duplicates(subset=['date', 'amount', 'description'])
+
+        # 重置索引
         df = df.reset_index(drop=True)
 
         return df
 
-    @staticmethod
-    def auto_classify_transactions(df: pd.DataFrame) -> pd.DataFrame:
-        """
-        基于关键词自动分类交易
-        :param df: 清洗后的DataFrame
-        :return: 带有分类的DataFrame
-        """
-        def classify_row(row: pd.Series) -> str:
-            """对单行交易进行分类"""
-            description = row.get('description', '').lower()
-            transaction_type = row.get('type', 'expense')
-
-            # 根据交易类型筛选可能的分类
-            if transaction_type == 'income':
-                possible_categories = ['工资', '奖金', '投资收益', '兼职', '其他收入']
-            elif transaction_type == 'expense':
-                possible_categories = ['餐饮', '交通', '购物', '娱乐', '医疗', '教育', '住房', '水电费', '通讯费', '其他支出']
-            else:  # transfer
-                possible_categories = ['转入', '转出']
-
-            # 匹配关键词
-            for category in possible_categories:
-                if category in CATEGORY_KEYWORDS:
-                    keywords = CATEGORY_KEYWORDS[category]
-                    for keyword in keywords:
-                        if keyword.lower() in description:
-                            return category
-
-            # 如果没有匹配到关键词，返回默认分类
-            if transaction_type == 'income':
-                return '其他收入'
-            elif transaction_type == 'expense':
-                return '其他支出'
-            else:
-                return '转出' if '转出' in description.lower() else '转入'
-
-        # 应用分类
-        df['category'] = df.apply(classify_row, axis=1)
-
-        return df
-
-    @staticmethod
-    def import_csv(file_path: str) -> Tuple[List[Transaction], List[Dict]]:
-        """
-        完整的CSV导入流程
-        :param file_path: CSV文件路径
-        :return: 成功导入的交易列表和错误信息列表
-        """
+    def import_csv(self, file_path: str, column_mapping: Dict[str, str]) -> Tuple[List[TransactionCreate], List[Dict]]:
+        """导入CSV文件并返回清洗后的数据和错误信息"""
         try:
-            # 1. 清洗数据
-            cleaned_df = ETLServices.clean_csv_data(file_path)
+            # 读取CSV文件
+            df = pd.read_csv(file_path, encoding='utf-8', dtype=str)
+            logger.info(f"成功读取CSV文件，共{len(df)}行数据")
 
-            # 2. 自动分类
-            classified_df = ETLServices.auto_classify_transactions(cleaned_df)
+            # 清洗数据
+            cleaned_df = self.clean_dataframe(df, column_mapping)
+            logger.info(f"数据清洗完成，有效数据{len(cleaned_df)}行")
 
-            # 3. 转换为Transaction对象
+            # 转换为TransactionCreate对象
             transactions = []
             errors = []
 
-            for _, row in classified_df.iterrows():
+            for index, row in cleaned_df.iterrows():
                 try:
-                    transaction = Transaction(
-                        date=row['date'],
-                        amount=row['amount'],
-                        type=row['type'],
-                        category=row['category'],
-                        description=row.get('description', ''),
-                        account=row['account']
-                    )
+                    transaction_data = {
+                        'date': row['date'],
+                        'amount': row['amount'],
+                        'description': row['description'],
+                        'category': row['category'],
+                        'type': row['type'],
+                        'account': row['account'],
+                        'merchant': row['merchant']
+                    }
+
+                    # 验证数据
+                    transaction = TransactionCreate(**transaction_data)
                     transactions.append(transaction)
                 except Exception as e:
                     errors.append({
-                        'row': int(_) + 1,
-                        'error': str(e),
-                        'data': row.to_dict()
+                        'row_index': index,
+                        'data': row.to_dict(),
+                        'error': str(e)
                     })
+                    logger.error(f"第{index}行数据验证失败: {str(e)}")
 
+            logger.info(f"数据转换完成，成功转换{len(transactions)}条交易记录，失败{len(errors)}条")
             return transactions, errors
 
         except Exception as e:
-            return [], [{'error': f'导入失败: {str(e)}'}]
+            logger.error(f"导入CSV文件失败: {str(e)}")
+            raise
 
-    @staticmethod
-    def export_to_csv(transactions: List[Transaction], file_path: str) -> bool:
-        """
-        将交易数据导出为CSV文件
-        :param transactions: 交易列表
-        :param file_path: 导出文件路径
-        :return: 是否导出成功
-        """
-        try:
-            # 转换为DataFrame
-            data = []
-            for transaction in transactions:
-                data.append({
-                    'id': transaction.id,
-                    'date': transaction.date.strftime('%Y-%m-%d %H:%M:%S'),
-                    'amount': transaction.amount,
-                    'type': transaction.type,
-                    'category': transaction.category,
-                    'description': transaction.description,
-                    'account': transaction.account,
-                    'created_at': transaction.created_at.strftime('%Y-%m-%d %H:%M:%S'),
-                    'updated_at': transaction.updated_at.strftime('%Y-%m-%d %H:%M:%S')
-                })
+    def add_custom_category_keywords(self, category: str, keywords: List[str]):
+        """添加自定义分类关键词"""
+        if category not in self.category_keywords:
+            self.category_keywords[category] = []
+        self.category_keywords[category].extend(keywords)
+        # 去重
+        self.category_keywords[category] = list(set(self.category_keywords[category]))
 
-            df = pd.DataFrame(data)
-            df.to_csv(file_path, index=False, encoding='utf-8-sig')
-            return True
-        except Exception as e:
-            print(f'导出失败: {str(e)}')
-            return False
+    def add_custom_account_keywords(self, account: str, keywords: List[str]):
+        """添加自定义账户关键词"""
+        if account not in self.account_keywords:
+            self.account_keywords[account] = []
+        self.account_keywords[account].extend(keywords)
+        # 去重
+        self.account_keywords[account] = list(set(self.account_keywords[account]))
+
+    def get_statistics(self, df: pd.DataFrame) -> Dict:
+        """获取数据统计信息"""
+        if df.empty:
+            return {}
+
+        total_transactions = len(df)
+        total_income = df[df['type'] == 'income']['amount'].sum()
+        total_expense = df[df['type'] == 'expense']['amount'].sum()
+        balance = total_income - total_expense
+
+        # 按分类统计
+        category_stats = df.groupby('category')['amount'].agg(['sum', 'count']).reset_index()
+        category_stats.columns = ['category', 'total_amount', 'transaction_count']
+
+        # 按账户统计
+        account_stats = df.groupby('account')['amount'].agg(['sum', 'count']).reset_index()
+        account_stats.columns = ['account', 'total_amount', 'transaction_count']
+
+        # 按日期统计（天）
+        df['date_only'] = df['date'].dt.date
+        daily_stats = df.groupby('date_only')['amount'].agg(['sum', 'count']).reset_index()
+        daily_stats.columns = ['date', 'total_amount', 'transaction_count']
+
+        return {
+            'total_transactions': total_transactions,
+            'total_income': total_income,
+            'total_expense': total_expense,
+            'balance': balance,
+            'category_stats': category_stats.to_dict('records'),
+            'account_stats': account_stats.to_dict('records'),
+            'daily_stats': daily_stats.to_dict('records')
+        }

@@ -2,6 +2,9 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
 from PySide6.QtCore import Qt, QDate
 from PySide6.QtGui import QFont, QColor
 from utils.theme_manager import ThemeManager
+from core.data_service import DataService
+from ui.charts import MonthlyIncomeExpenseChart, CategoryPieChart
+from datetime import datetime
 
 class DashboardPage(QWidget):
     """Dashboard overview page"""
@@ -9,6 +12,9 @@ class DashboardPage(QWidget):
         super().__init__(parent)
         self.parent = parent
         self.setWindowTitle("概览")
+        
+        # Initialize data service
+        self.data_service = DataService()
         
         # Initialize UI
         self.init_ui()
@@ -28,10 +34,13 @@ class DashboardPage(QWidget):
         stats_grid = QGridLayout()
         stats_grid.setSpacing(15)
         
+        # Load statistics data
+        stats = self.data_service.get_statistics()
+        
         # Create stat cards
-        self.create_stat_card(stats_grid, 0, 0, "总收入", "¥12,345.67", "📈", QColor(46, 204, 113))
-        self.create_stat_card(stats_grid, 0, 1, "总支出", "¥8,901.23", "📉", QColor(231, 76, 60))
-        self.create_stat_card(stats_grid, 1, 0, "结余", "¥3,444.44", "💰", QColor(52, 152, 219))
+        self.create_stat_card(stats_grid, 0, 0, "总收入", f"¥{stats['total_income']:.2f}", "📈", QColor(46, 204, 113))
+        self.create_stat_card(stats_grid, 0, 1, "总支出", f"¥{stats['total_expense']:.2f}", "📉", QColor(231, 76, 60))
+        self.create_stat_card(stats_grid, 1, 0, "结余", f"¥{stats['balance']:.2f}", "💰", QColor(52, 152, 219))
         self.create_stat_card(stats_grid, 1, 1, "本月预算", "¥10,000.00", "🎯", QColor(155, 89, 182))
         
         layout.addLayout(stats_grid)
@@ -45,12 +54,59 @@ class DashboardPage(QWidget):
         recent_title.setFont(QFont("Microsoft YaHei", 12, QFont.Bold))
         recent_layout.addWidget(recent_title)
         
-        # Add mock recent transactions
-        for i in range(5):
-            transaction_widget = self.create_transaction_item(f"交易 {i+1}", f"¥{100+i*50}.00", f"2024-01-{15+i}")
+        # Load recent transactions
+        recent_transactions, _ = self.data_service.get_transactions(page=1, page_size=5)
+        
+        # Add recent transactions
+        for transaction in recent_transactions:
+            amount = f"¥{transaction.amount:.2f}" if transaction.type == "income" else f"-¥{transaction.amount:.2f}"
+            transaction_widget = self.create_transaction_item(
+                transaction.description,
+                amount,
+                transaction.date.strftime("%Y-%m-%d")
+            )
             recent_layout.addWidget(transaction_widget)
             
         layout.addWidget(recent_frame)
+        
+        # Charts section
+        charts_layout = QHBoxLayout()
+        charts_layout.setSpacing(15)
+        
+        # Monthly income/expense chart
+        monthly_chart_frame = QFrame()
+        monthly_chart_layout = QVBoxLayout(monthly_chart_frame)
+        monthly_chart_layout.setContentsMargins(15, 15, 15, 15)
+        
+        monthly_chart_title = QLabel("月度收支趋势")
+        monthly_chart_title.setFont(QFont("Microsoft YaHei", 12, QFont.Bold))
+        monthly_chart_layout.addWidget(monthly_chart_title)
+        
+        self.monthly_chart = MonthlyIncomeExpenseChart()
+        # Load monthly trend data for current year
+        current_year = datetime.now().year
+        monthly_trend = self.data_service.get_monthly_trend(current_year)
+        self.monthly_chart.plot_data(monthly_trend['monthly_data'])
+        monthly_chart_layout.addWidget(self.monthly_chart)
+        charts_layout.addWidget(monthly_chart_frame)
+        
+        # Category pie chart
+        category_chart_frame = QFrame()
+        category_chart_layout = QVBoxLayout(category_chart_frame)
+        category_chart_layout.setContentsMargins(15, 15, 15, 15)
+        
+        category_chart_title = QLabel("支出分类占比")
+        category_chart_title.setFont(QFont("Microsoft YaHei", 12, QFont.Bold))
+        category_chart_layout.addWidget(category_chart_title)
+        
+        self.category_chart = CategoryPieChart()
+        # Load top categories for expenses
+        top_categories = self.data_service.get_top_categories(limit=8, type='expense')
+        self.category_chart.plot_data(top_categories)
+        category_chart_layout.addWidget(self.category_chart)
+        charts_layout.addWidget(category_chart_frame)
+        
+        layout.addLayout(charts_layout)
         
         # Apply initial theme
         self.update_theme()
@@ -132,18 +188,9 @@ class DashboardPage(QWidget):
         """Update dashboard styles when theme changes"""
         theme = ThemeManager.get_current_theme()
         
-        # Update stat cards
+        # Update all frames (stat cards, recent transactions, charts)
         for child in self.findChildren(QFrame):
-            if child.height() == 100:  # Identify stat cards
-                if theme == "dark":
-                    child.setStyleSheet("QFrame { background-color: #34495e; border-radius: 8px; }")
-                else:
-                    child.setStyleSheet("QFrame { background-color: white; border-radius: 8px; }")
-                    
-        # Update recent transactions frame
-        recent_frames = [f for f in self.findChildren(QFrame) if f.height() != 100 and f.frameShape() == QFrame.NoFrame]
-        if recent_frames:
             if theme == "dark":
-                recent_frames[0].setStyleSheet("QFrame { background-color: #34495e; border-radius: 8px; }")
+                child.setStyleSheet("QFrame { background-color: #34495e; border-radius: 8px; }")
             else:
-                recent_frames[0].setStyleSheet("QFrame { background-color: white; border-radius: 8px; }")
+                child.setStyleSheet("QFrame { background-color: white; border-radius: 8px; }")

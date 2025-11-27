@@ -1,93 +1,202 @@
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, field_validator, ValidationInfo
 from datetime import datetime
-from typing import Optional, Literal
+from typing import Optional
 import re
-
-# 交易类型枚举
-TransactionType = Literal['income', 'expense', 'transfer']
-
-# 分类枚举
-Category = Literal[
-    # 收入类
-    '工资', '奖金', '投资收益', '兼职', '其他收入',
-    # 支出类
-    '餐饮', '交通', '购物', '娱乐', '医疗', '教育', '住房', '水电费', '通讯费', '其他支出',
-    # 转账类
-    '转入', '转出'
-]
 
 class Transaction(BaseModel):
     """交易数据模型"""
-    id: Optional[int] = None
+    id: Optional[int] = Field(None, description="交易ID")
     date: datetime = Field(..., description="交易日期")
     amount: float = Field(..., description="交易金额")
-    type: TransactionType = Field(..., description="交易类型")
-    category: Category = Field(..., description="交易分类")
-    description: Optional[str] = Field(None, description="交易描述")
-    account: str = Field(..., description="账户名称")
+    description: str = Field(..., min_length=1, max_length=255, description="交易描述")
+    category: str = Field(..., min_length=1, max_length=50, description="交易分类")
+    type: str = Field(..., pattern=r'^(income|expense)$', description="交易类型: income(收入)或expense(支出)")
+    account: str = Field(..., min_length=1, max_length=50, description="账户名称")
+    merchant: Optional[str] = Field(None, max_length=100, description="商家名称")
+    notes: Optional[str] = Field(None, max_length=500, description="备注信息")
     created_at: datetime = Field(default_factory=datetime.now, description="创建时间")
     updated_at: datetime = Field(default_factory=datetime.now, description="更新时间")
 
-    @validator('amount')
-    def amount_must_be_positive(cls, v):
-        """校验金额必须为正数"""
+    @field_validator('amount')
+    def amount_must_be_positive(cls, v: float, info: ValidationInfo) -> float:
+        """验证金额必须为正数"""
         if v <= 0:
-            raise ValueError('金额必须大于0')
+            raise ValueError(f"{info.field_name} must be positive")
         return v
 
-    @validator('date')
-    def date_must_be_valid(cls, v):
-        """校验日期必须是过去或现在的日期"""
-        if v > datetime.now():
-            raise ValueError('交易日期不能是未来日期')
-        return v
-
-    @validator('description')
-    def description_max_length(cls, v):
-        """校验描述长度不超过200字符"""
-        if v and len(v) > 200:
-            raise ValueError('描述长度不能超过200字符')
-        return v
-
-    @validator('account')
-    def account_not_empty(cls, v):
-        """校验账户名称不能为空"""
+    @field_validator('description')
+    def description_must_not_be_empty(cls, v: str) -> str:
+        """验证描述不能为空"""
         if not v.strip():
-            raise ValueError('账户名称不能为空')
+            raise ValueError("description must not be empty")
         return v.strip()
 
-    class Config:
-        """模型配置"""
-        orm_mode = True
-        json_encoders = {
-            datetime: lambda v: v.strftime('%Y-%m-%d %H:%M:%S')
-        }
+    @field_validator('category')
+    def category_must_not_be_empty(cls, v: str) -> str:
+        """验证分类不能为空"""
+        if not v.strip():
+            raise ValueError("category must not be empty")
+        return v.strip()
+
+    @field_validator('account')
+    def account_must_not_be_empty(cls, v: str) -> str:
+        """验证账户不能为空"""
+        if not v.strip():
+            raise ValueError("account must not be empty")
+        return v.strip()
+
+    @field_validator('type')
+    def type_must_be_valid(cls, v: str) -> str:
+        """验证交易类型必须是income或expense"""
+        v = v.lower().strip()
+        if v not in ['income', 'expense']:
+            raise ValueError("type must be either 'income' or 'expense'")
+        return v
+
+    @field_validator('merchant', mode='before')
+    def merchant_must_not_be_empty(cls, v: Optional[str]) -> Optional[str]:
+        """验证商家名称如果提供则不能为空"""
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        return v
+
+    @field_validator('notes', mode='before')
+    def notes_must_not_be_empty(cls, v: Optional[str]) -> Optional[str]:
+        """验证备注如果提供则不能为空"""
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        return v
+
+    def model_post_update(self, __context: Optional[dict]) -> None:
+        """更新时自动更新updated_at字段"""
+        self.updated_at = datetime.now()
+
 
 class TransactionCreate(BaseModel):
     """创建交易的请求模型"""
-    date: datetime
-    amount: float
-    type: TransactionType
-    category: Category
-    description: Optional[str] = None
-    account: str
+    date: datetime = Field(..., description="交易日期")
+    amount: float = Field(..., description="交易金额")
+    description: str = Field(..., min_length=1, max_length=255, description="交易描述")
+    category: str = Field(..., min_length=1, max_length=50, description="交易分类")
+    type: str = Field(..., pattern=r'^(income|expense)$', description="交易类型: income(收入)或expense(支出)")
+    account: str = Field(..., min_length=1, max_length=50, description="账户名称")
+    merchant: Optional[str] = Field(None, max_length=100, description="商家名称")
+    notes: Optional[str] = Field(None, max_length=500, description="备注信息")
+
+    @field_validator('amount')
+    def amount_must_be_positive(cls, v: float, info: ValidationInfo) -> float:
+        if v <= 0:
+            raise ValueError(f"{info.field_name} must be positive")
+        return v
+
+    @field_validator('description', 'category', 'account')
+    def must_not_be_empty(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError(f"{v} must not be empty")
+        return v.strip()
+
+    @field_validator('type')
+    def type_must_be_valid(cls, v: str) -> str:
+        v = v.lower().strip()
+        if v not in ['income', 'expense']:
+            raise ValueError("type must be either 'income' or 'expense'")
+        return v
+
+    @field_validator('merchant', mode='before')
+    def merchant_must_not_be_empty(cls, v: Optional[str]) -> Optional[str]:
+        """验证商家名称如果提供则不能为空"""
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        return v
+
+    @field_validator('notes', mode='before')
+    def notes_must_not_be_empty(cls, v: Optional[str]) -> Optional[str]:
+        """验证备注如果提供则不能为空"""
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        return v
+
 
 class TransactionUpdate(BaseModel):
     """更新交易的请求模型"""
-    date: Optional[datetime] = None
-    amount: Optional[float] = None
-    type: Optional[TransactionType] = None
-    category: Optional[Category] = None
-    description: Optional[str] = None
-    account: Optional[str] = None
+    date: Optional[datetime] = Field(None, description="交易日期")
+    amount: Optional[float] = Field(None, description="交易金额")
+    description: Optional[str] = Field(None, min_length=1, max_length=255, description="交易描述")
+    category: Optional[str] = Field(None, min_length=1, max_length=50, description="交易分类")
+    type: Optional[str] = Field(None, pattern=r'^(income|expense)$', description="交易类型: income(收入)或expense(支出)")
+    account: Optional[str] = Field(None, min_length=1, max_length=50, description="账户名称")
+    merchant: Optional[str] = Field(None, max_length=100, description="商家名称")
+    notes: Optional[str] = Field(None, max_length=500, description="备注信息")
+
+    @field_validator('amount')
+    def amount_must_be_positive(cls, v: Optional[float], info: ValidationInfo) -> Optional[float]:
+        if v is not None and v <= 0:
+            raise ValueError(f"{info.field_name} must be positive")
+        return v
+
+    @field_validator('description', 'category', 'account')
+    def must_not_be_empty(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and not v.strip():
+            raise ValueError(f"{v} must not be empty")
+        return v.strip() if v is not None else None
+
+    @field_validator('type')
+    def type_must_be_valid(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None:
+            v = v.lower().strip()
+            if v not in ['income', 'expense']:
+                raise ValueError("type must be either 'income' or 'expense'")
+        return v
+
 
 class TransactionFilter(BaseModel):
     """交易筛选条件模型"""
-    start_date: Optional[datetime] = None
-    end_date: Optional[datetime] = None
-    type: Optional[TransactionType] = None
-    category: Optional[Category] = None
-    min_amount: Optional[float] = None
-    max_amount: Optional[float] = None
-    account: Optional[str] = None
-    description: Optional[str] = None
+    start_date: Optional[datetime] = Field(None, description="开始日期")
+    end_date: Optional[datetime] = Field(None, description="结束日期")
+    min_amount: Optional[float] = Field(None, description="最小金额")
+    max_amount: Optional[float] = Field(None, description="最大金额")
+    category: Optional[str] = Field(None, description="交易分类")
+    type: Optional[str] = Field(None, pattern=r'^(income|expense)$', description="交易类型")
+    account: Optional[str] = Field(None, description="账户名称")
+    merchant: Optional[str] = Field(None, description="商家名称")
+    description_contains: Optional[str] = Field(None, description="描述包含的关键词")
+    page: int = Field(default=1, ge=1, description="页码")
+    page_size: int = Field(default=20, ge=1, le=100, description="每页数量")
+
+    @field_validator('min_amount')
+    def min_amount_must_be_non_negative(cls, v: Optional[float]) -> Optional[float]:
+        if v is not None and v < 0:
+            raise ValueError("min_amount must be non-negative")
+        return v
+
+    @field_validator('max_amount')
+    def max_amount_must_be_positive(cls, v: Optional[float]) -> Optional[float]:
+        if v is not None and v <= 0:
+            raise ValueError("max_amount must be positive")
+        return v
+
+    @field_validator('type')
+    def type_must_be_valid(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None:
+            v = v.lower().strip()
+            if v not in ['income', 'expense']:
+                raise ValueError("type must be either 'income' or 'expense'")
+        return v
+
+    @field_validator('description_contains')
+    def description_contains_must_not_be_empty(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and not v.strip():
+            return None
+        return v.strip() if v is not None else None

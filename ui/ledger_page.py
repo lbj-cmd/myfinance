@@ -1,10 +1,13 @@
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTableView, 
-                               QPushButton, QSpinBox, QComboBox, QFrame, QAbstractItemView)
+                               QPushButton, QSpinBox, QComboBox, QFrame, QAbstractItemView, 
+                               QFileDialog, QMessageBox)
 from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QSortFilterProxyModel
 from PySide6.QtGui import QFont, QColor
 from utils.theme_manager import ThemeManager
-from utils.mock_data_generator import MockDataGenerator
+from core.data_service import DataService
+from utils.export_thread import ExportThread
 from components.currency_delegate import CurrencyDelegate
+from components.progress_dialog import ProgressDialog
 
 class LedgerPage(QWidget):
     """Ledger page with transaction table and pagination"""
@@ -17,11 +20,14 @@ class LedgerPage(QWidget):
         self.current_page = 1
         self.page_size = 20
         self.total_pages = 0
+        self.current_filter = "全部"
+        
+        # Initialize data service
+        self.data_service = DataService()
         
         # Initialize data
-        self.mock_data = MockDataGenerator.generate_transactions(100)
-        self.total_items = len(self.mock_data)
-        self.total_pages = (self.total_items + self.page_size - 1) // self.page_size
+        self.transactions = []
+        self.load_transactions()
         
         # Initialize UI
         self.init_ui()
@@ -49,6 +55,12 @@ class LedgerPage(QWidget):
         self.filter_combo.currentTextChanged.connect(self.on_filter_change)
         header_layout.addWidget(self.filter_combo)
         
+        # Export button
+        self.export_button = QPushButton("导出CSV")
+        self.export_button.setFont(QFont("Microsoft YaHei", 9))
+        self.export_button.clicked.connect(self.on_export_clicked)
+        header_layout.addWidget(self.export_button)
+        
         layout.addLayout(header_layout)
         
         # Table view
@@ -66,7 +78,7 @@ class LedgerPage(QWidget):
         self.table_view.setColumnWidth(4, 100)  # Type
         
         # Create model and proxy
-        self.model = LedgerTableModel(self.mock_data)
+        self.model = LedgerTableModel(self.transactions)
         self.proxy_model = QSortFilterProxyModel()
         self.proxy_model.setSourceModel(self.model)
         self.table_view.setModel(self.proxy_model)
@@ -121,31 +133,35 @@ class LedgerPage(QWidget):
         # Apply initial theme
         self.update_theme()
         
+        # Initialize export thread
+        self.export_thread = None
+        
     def on_filter_change(self, filter_text: str):
         """Handle filter dropdown changes"""
-        if filter_text == "全部":
-            self.proxy_model.setFilterFixedString("")
-        else:
-            self.proxy_model.setFilterFixedString(filter_text)
-            self.proxy_model.setFilterKeyColumn(4)  # Filter by type column
+        self.current_filter = filter_text
+        self.current_page = 1  # Reset to first page when filter changes
+        self.load_transactions()
+        self.update_pagination()
             
     def on_page_size_change(self, size: int):
         """Handle page size changes"""
         self.page_size = size
-        self.total_pages = (self.total_items + self.page_size - 1) // self.page_size
-        self.current_page = 1
+        self.current_page = 1  # Reset to first page when page size changes
+        self.load_transactions()
         self.update_pagination()
         
     def on_prev_page(self):
         """Go to previous page"""
         if self.current_page > 1:
             self.current_page -= 1
+            self.load_transactions()
             self.update_pagination()
             
     def on_next_page(self):
         """Go to next page"""
         if self.current_page < self.total_pages:
             self.current_page += 1
+            self.load_transactions()
             self.update_pagination()
             
     def update_pagination(self):
@@ -157,12 +173,10 @@ class LedgerPage(QWidget):
         self.prev_button.setEnabled(self.current_page > 1)
         self.next_button.setEnabled(self.current_page < self.total_pages)
         
-        # Update table display
-        start_idx = (self.current_page - 1) * self.page_size
-        end_idx = min(start_idx + self.page_size, self.total_items)
-        
-        # Note: In a real application, you would fetch only the necessary data
-        # For mock data, we're showing all data and letting the proxy handle filtering
+        # Update table model
+        self.model = LedgerTableModel(self.transactions)
+        self.proxy_model.setSourceModel(self.model)
+        self.table_view.setModel(self.proxy_model)
         
     def update_theme(self):
         """Update ledger styles when theme changes"""
@@ -183,6 +197,90 @@ class LedgerPage(QWidget):
                 "QTableView::item:selected { background-color: #3498db; color: white; }"
                 "QHeaderView::section { background-color: #ecf0f1; color: #2c3e50; padding: 8px; border: none; border-bottom: 1px solid #bdc3c7; }"
             )
+            
+    def on_export_clicked(self):
+        """Handle export button click"""
+        # Open file dialog to select save location
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出CSV文件",
+            "",
+            "CSV Files (*.csv);;All Files (*)"
+        )
+        
+        if not file_path:
+            return  # User canceled
+            
+        # Ensure file has .csv extension
+        if not file_path.endswith('.csv'):
+            file_path += '.csv'
+            
+        # Create progress dialog
+        progress_dialog = ProgressDialog(self, "导出数据", "正在导出CSV文件...")
+        progress_dialog.cancel_clicked.connect(self.on_export_canceled)
+        
+        # Create export thread
+        transaction_type = None
+        if self.current_filter == "收入":
+            transaction_type = "income"
+        elif self.current_filter == "支出":
+            transaction_type = "expense"
+            
+        self.export_thread = ExportThread(file_path, filters={'type': transaction_type})
+        self.export_thread.progress_updated.connect(progress_dialog.update_progress)
+        self.export_thread.export_finished.connect(self.on_export_finished)
+        
+        # Start thread
+        self.export_thread.start()
+        
+        # Show progress dialog
+        progress_dialog.exec()
+        
+    def on_export_canceled(self):
+        """Handle export cancellation"""
+        if self.export_thread and self.export_thread.isRunning():
+            self.export_thread.stop()
+            self.export_thread.wait()
+            
+    def on_export_finished(self, success: bool, message: str):
+        """Handle export finished"""
+        # Show message box with result
+        if success:
+            QMessageBox.information(self, "导出成功", message)
+        else:
+            QMessageBox.critical(self, "导出失败", message)
+            
+        # Clean up thread
+        self.export_thread = None
+
+    def load_transactions(self):
+        """Load transactions from data service"""
+        # Convert filter text to type (income/expense)
+        transaction_type = None
+        if self.current_filter == "收入":
+            transaction_type = "income"
+        elif self.current_filter == "支出":
+            transaction_type = "expense"
+        
+        # Get transactions from data service
+        self.transactions, self.total_items = self.data_service.get_transactions(
+            type=transaction_type,
+            page=self.current_page,
+            page_size=self.page_size
+        )
+        
+        # Convert TransactionDB objects to dictionary format for the model
+        self.transactions = [{
+            "id": t.id,
+            "date": t.date.strftime("%Y-%m-%d"),
+            "category": t.category,
+            "description": t.description,
+            "amount": t.amount if t.type == "income" else -t.amount,
+            "type": "收入" if t.type == "income" else "支出"
+        } for t in self.transactions]
+        
+        # Update total pages
+        self.total_pages = (self.total_items + self.page_size - 1) // self.page_size
 
 class LedgerTableModel(QAbstractTableModel):
     """Custom table model for ledger data"""
