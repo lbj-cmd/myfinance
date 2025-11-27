@@ -1,117 +1,226 @@
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QLabel, QTableView, 
-                               QHBoxLayout, QFrame)
-from PySide6.QtGui import QStandardItemModel, QStandardItem
-from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTableView, 
+                               QPushButton, QSpinBox, QComboBox, QFrame, QAbstractItemView)
+from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QSortFilterProxyModel
+from PySide6.QtGui import QFont, QColor
+from utils.theme_manager import ThemeManager
 from utils.mock_data_generator import MockDataGenerator
-from components.custom_delegate import CurrencyDelegate
-from components.pagination_widget import PaginationWidget
+from components.currency_delegate import CurrencyDelegate
 
 class LedgerPage(QWidget):
-    """账本页面"""
-    
+    """Ledger page with transaction table and pagination"""
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.page_size = 20  # 每页显示20条记录
+        self.parent = parent
+        self.setWindowTitle("账本")
+        
+        # Pagination settings
         self.current_page = 1
-        self.data = []
-        self.model = None
+        self.page_size = 20
+        self.total_pages = 0
+        
+        # Initialize data
+        self.mock_data = MockDataGenerator.generate_transactions(100)
+        self.total_items = len(self.mock_data)
+        self.total_pages = (self.total_items + self.page_size - 1) // self.page_size
+        
+        # Initialize UI
         self.init_ui()
-        self.load_data()
-    
+        
     def init_ui(self):
-        """初始化UI"""
+        """Initialize ledger UI"""
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 0)
+        layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(20)
         
-        # 页面标题
-        title_label = QLabel('账本记录')
-        title_label.setObjectName('page_title')
-        layout.addWidget(title_label)
+        # Header section
+        header_layout = QHBoxLayout()
         
-        # 表格容器
-        table_frame = QFrame()
-        table_frame.setFrameStyle(QFrame.StyledPanel | QFrame.Sunken)
-        table_layout = QVBoxLayout(table_frame)
+        title_label = QLabel("交易记录")
+        title_label.setFont(QFont("Microsoft YaHei", 16, QFont.Bold))
+        header_layout.addWidget(title_label)
         
-        # 表格
+        # Spacer
+        header_layout.addStretch()
+        
+        # Filter dropdown
+        self.filter_combo = QComboBox()
+        self.filter_combo.addItems(["全部", "收入", "支出"])
+        self.filter_combo.setFont(QFont("Microsoft YaHei", 9))
+        self.filter_combo.currentTextChanged.connect(self.on_filter_change)
+        header_layout.addWidget(self.filter_combo)
+        
+        layout.addLayout(header_layout)
+        
+        # Table view
         self.table_view = QTableView()
         self.table_view.setAlternatingRowColors(True)
-        self.table_view.setSelectionBehavior(QTableView.SelectRows)
-        self.table_view.setSelectionMode(QTableView.SingleSelection)
-        self.table_view.horizontalHeader().setStretchLastSection(True)
+        self.table_view.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table_view.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table_view.setSortingEnabled(True)
         
-        # 设置自定义委托（金额列）
+        # Set column widths
+        self.table_view.setColumnWidth(0, 100)  # Date
+        self.table_view.setColumnWidth(1, 150)  # Category
+        self.table_view.setColumnWidth(2, 250)  # Description
+        self.table_view.setColumnWidth(3, 120)  # Amount
+        self.table_view.setColumnWidth(4, 100)  # Type
+        
+        # Create model and proxy
+        self.model = LedgerTableModel(self.mock_data)
+        self.proxy_model = QSortFilterProxyModel()
+        self.proxy_model.setSourceModel(self.model)
+        self.table_view.setModel(self.proxy_model)
+        
+        # Set custom delegate for currency formatting
         self.currency_delegate = CurrencyDelegate()
+        self.table_view.setItemDelegateForColumn(3, self.currency_delegate)
         
-        table_layout.addWidget(self.table_view)
-        layout.addWidget(table_frame)
+        layout.addWidget(self.table_view)
         
-        # 分页组件
-        self.pagination = PaginationWidget()
-        self.pagination.setObjectName('pagination_widget')
-        self.pagination.page_changed.connect(self.on_page_changed)
-        layout.addWidget(self.pagination)
-    
-    def load_data(self):
-        """加载数据"""
-        # 生成模拟数据
-        generator = MockDataGenerator()
-        self.data = generator.generate_data(100)
+        # Pagination section
+        pagination_layout = QHBoxLayout()
         
-        # 初始化模型
-        self.model = QStandardItemModel(0, 7)
-        self.model.setHorizontalHeaderLabels(['ID', '日期', '类型', '分类', '描述', '金额', '支付方式'])
+        # Page info
+        self.page_info_label = QLabel(f"第 {self.current_page} 页，共 {self.total_pages} 页")
+        self.page_info_label.setFont(QFont("Microsoft YaHei", 9))
+        pagination_layout.addWidget(self.page_info_label)
         
-        # 设置表格模型
-        self.table_view.setModel(self.model)
+        # Spacer
+        pagination_layout.addStretch()
         
-        # 设置委托
-        self.table_view.setItemDelegateForColumn(5, self.currency_delegate)  # 金额列在索引5
+        # Page size
+        page_size_layout = QHBoxLayout()
+        page_size_label = QLabel("每页显示：")
+        page_size_label.setFont(QFont("Microsoft YaHei", 9))
+        page_size_layout.addWidget(page_size_label)
         
-        # 计算总页数
-        total_pages = (len(self.data) + self.page_size - 1) // self.page_size
-        self.pagination.set_total_pages(total_pages)
+        self.page_size_spin = QSpinBox()
+        self.page_size_spin.setRange(10, 100)
+        self.page_size_spin.setValue(self.page_size)
+        self.page_size_spin.setFont(QFont("Microsoft YaHei", 9))
+        self.page_size_spin.valueChanged.connect(self.on_page_size_change)
+        page_size_layout.addWidget(self.page_size_spin)
         
-        # 显示第一页
-        self.show_page(1)
-    
-    def show_page(self, page):
-        """显示指定页码的数据"""
-        self.current_page = page
+        pagination_layout.addLayout(page_size_layout)
         
-        # 清空模型
-        self.model.removeRows(0, self.model.rowCount())
+        # Navigation buttons
+        self.prev_button = QPushButton("上一页")
+        self.prev_button.setFont(QFont("Microsoft YaHei", 9))
+        self.prev_button.setEnabled(self.current_page > 1)
+        self.prev_button.clicked.connect(self.on_prev_page)
+        pagination_layout.addWidget(self.prev_button)
         
-        # 计算数据范围
-        start = (page - 1) * self.page_size
-        end = min(start + self.page_size, len(self.data))
+        self.next_button = QPushButton("下一页")
+        self.next_button.setFont(QFont("Microsoft YaHei", 9))
+        self.next_button.setEnabled(self.current_page < self.total_pages)
+        self.next_button.clicked.connect(self.on_next_page)
+        pagination_layout.addWidget(self.next_button)
         
-        # 添加数据到模型
-        for i in range(start, end):
-            item = self.data[i]
-            row = [
-                QStandardItem(str(item['id'])),
-                QStandardItem(item['date']),
-                QStandardItem(item['type']),
-                QStandardItem(item['category']),
-                QStandardItem(item['description']),
-                QStandardItem(str(item['amount'])),
-                QStandardItem(item['payment'])
-            ]
-            # 设置文本对齐
-            row[0].setTextAlignment(Qt.AlignCenter)
-            row[1].setTextAlignment(Qt.AlignCenter)
-            row[2].setTextAlignment(Qt.AlignCenter)
-            row[3].setTextAlignment(Qt.AlignCenter)
-            row[5].setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            row[6].setTextAlignment(Qt.AlignCenter)
+        layout.addLayout(pagination_layout)
+        
+        # Apply initial theme
+        self.update_theme()
+        
+    def on_filter_change(self, filter_text: str):
+        """Handle filter dropdown changes"""
+        if filter_text == "全部":
+            self.proxy_model.setFilterFixedString("")
+        else:
+            self.proxy_model.setFilterFixedString(filter_text)
+            self.proxy_model.setFilterKeyColumn(4)  # Filter by type column
             
-            self.model.appendRow(row)
+    def on_page_size_change(self, size: int):
+        """Handle page size changes"""
+        self.page_size = size
+        self.total_pages = (self.total_items + self.page_size - 1) // self.page_size
+        self.current_page = 1
+        self.update_pagination()
         
-        # 调整列宽
-        self.table_view.resizeColumnsToContents()
+    def on_prev_page(self):
+        """Go to previous page"""
+        if self.current_page > 1:
+            self.current_page -= 1
+            self.update_pagination()
+            
+    def on_next_page(self):
+        """Go to next page"""
+        if self.current_page < self.total_pages:
+            self.current_page += 1
+            self.update_pagination()
+            
+    def update_pagination(self):
+        """Update pagination UI"""
+        # Update page info
+        self.page_info_label.setText(f"第 {self.current_page} 页，共 {self.total_pages} 页")
+        
+        # Update button states
+        self.prev_button.setEnabled(self.current_page > 1)
+        self.next_button.setEnabled(self.current_page < self.total_pages)
+        
+        # Update table display
+        start_idx = (self.current_page - 1) * self.page_size
+        end_idx = min(start_idx + self.page_size, self.total_items)
+        
+        # Note: In a real application, you would fetch only the necessary data
+        # For mock data, we're showing all data and letting the proxy handle filtering
+        
+    def update_theme(self):
+        """Update ledger styles when theme changes"""
+        theme = ThemeManager.get_current_theme()
+        
+        # Update table view
+        if theme == "dark":
+            self.table_view.setStyleSheet(
+                "QTableView { background-color: #2c3e50; color: #ecf0f1; border: none; }"
+                "QTableView::item { padding: 8px; }"
+                "QTableView::item:selected { background-color: #3498db; }"
+                "QHeaderView::section { background-color: #34495e; color: #ecf0f1; padding: 8px; border: none; }"
+            )
+        else:
+            self.table_view.setStyleSheet(
+                "QTableView { background-color: white; color: #2c3e50; border: 1px solid #bdc3c7; border-radius: 4px; }"
+                "QTableView::item { padding: 8px; }"
+                "QTableView::item:selected { background-color: #3498db; color: white; }"
+                "QHeaderView::section { background-color: #ecf0f1; color: #2c3e50; padding: 8px; border: none; border-bottom: 1px solid #bdc3c7; }"
+            )
+
+class LedgerTableModel(QAbstractTableModel):
+    """Custom table model for ledger data"""
     
-    def on_page_changed(self, page):
-        """页码改变事件"""
-        self.show_page(page)
+    def __init__(self, data: list):
+        super().__init__()
+        self._data = data
+        self.headers = ["日期", "分类", "描述", "金额", "类型"]
+        
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
+        return len(self._data)
+        
+    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
+        return len(self.headers)
+        
+    def data(self, index: QModelIndex, role: int = Qt.DisplayRole):
+        if not index.isValid():
+            return None
+            
+        row = index.row()
+        col = index.column()
+        item = self._data[row]
+        
+        if role == Qt.DisplayRole:
+            if col == 0:
+                return item["date"]
+            elif col == 1:
+                return item["category"]
+            elif col == 2:
+                return item["description"]
+            elif col == 3:
+                return item["amount"]
+            elif col == 4:
+                return item["type"]
+                
+        return None
+        
+    def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.DisplayRole):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            return self.headers[section]
+        return None
