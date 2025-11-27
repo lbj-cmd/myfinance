@@ -2,6 +2,12 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QColor
 from utils.theme_manager import ThemeManager
+from core.data_service import DataService
+from ui.charts import ChartWidget
+from datetime import datetime
+import logging
+
+logger = logging.getLogger(__name__)
 
 class ReportsPage(QWidget):
     """Reports and analytics page"""
@@ -10,8 +16,14 @@ class ReportsPage(QWidget):
         self.parent = parent
         self.setWindowTitle("报表")
         
+        # Initialize data service
+        self.data_service = DataService()
+        
         # Initialize UI
         self.init_ui()
+        
+        # Load initial data
+        self.load_data()
         
     def init_ui(self):
         """Initialize reports UI"""
@@ -66,17 +78,59 @@ class ReportsPage(QWidget):
         charts_layout.setContentsMargins(15, 15, 15, 15)
         charts_layout.setSpacing(15)
         
-        # Placeholder for charts
-        chart1 = self.create_chart_placeholder("月度趋势图")
-        chart2 = self.create_chart_placeholder("收支对比图")
+        # Monthly trend chart
+        monthly_chart_frame = QFrame()
+        monthly_chart_layout = QVBoxLayout(monthly_chart_frame)
+        monthly_chart_layout.setContentsMargins(10, 10, 10, 10)
         
-        charts_layout.addWidget(chart1)
-        charts_layout.addWidget(chart2)
+        monthly_chart_title = QLabel("月度趋势图")
+        monthly_chart_title.setFont(QFont("Microsoft YaHei", 10, QFont.Bold))
+        monthly_chart_title.setAlignment(Qt.AlignCenter)
+        monthly_chart_layout.addWidget(monthly_chart_title)
+        
+        self.monthly_chart = ChartWidget()
+        monthly_chart_layout.addWidget(self.monthly_chart)
+        charts_layout.addWidget(monthly_chart_frame)
+        
+        # Income vs Expense chart
+        income_expense_chart_frame = QFrame()
+        income_expense_chart_layout = QVBoxLayout(income_expense_chart_frame)
+        income_expense_chart_layout.setContentsMargins(10, 10, 10, 10)
+        
+        income_expense_chart_title = QLabel("收支对比图")
+        income_expense_chart_title.setFont(QFont("Microsoft YaHei", 10, QFont.Bold))
+        income_expense_chart_title.setAlignment(Qt.AlignCenter)
+        income_expense_chart_layout.addWidget(income_expense_chart_title)
+        
+        self.income_expense_chart = ChartWidget()
+        income_expense_chart_layout.addWidget(self.income_expense_chart)
+        charts_layout.addWidget(income_expense_chart_frame)
         
         layout.addWidget(charts_frame)
         
         # Apply initial theme
         self.update_theme()
+    
+    def load_data(self):
+        """Load data from data service and update charts"""
+        try:
+            # Get current year data
+            current_year = datetime.now().year
+            
+            # Get monthly trend data
+            monthly_trend = self.data_service.get_monthly_trend(current_year)
+            
+            # Update monthly trend chart
+            self.monthly_chart.draw_monthly_income_expense_chart(monthly_trend['monthly_data'])
+            
+            # Get top expense categories
+            top_expense_categories = self.data_service.get_top_categories(limit=5, type='expense')
+            
+            # Update income vs expense chart
+            self.income_expense_chart.draw_category_pie_chart(top_expense_categories, title="支出分类占比")
+            
+        except Exception as e:
+            logger.error(f"加载数据失败: {str(e)}")
         
     def create_summary_card(self, grid: QGridLayout, row: int, col: int, title: str, value: str, subtitle: str, progress: int):
         """Create a summary card with progress bar"""
@@ -202,3 +256,10 @@ class ReportsPage(QWidget):
                     "QProgressBar { background-color: #ecf0f1; border-radius: 3px; }"
                     "QProgressBar::chunk { background-color: #3498db; border-radius: 3px; }"
                 )
+        
+        # Update charts theme
+        self.monthly_chart.update_theme()
+        self.income_expense_chart.update_theme()
+        
+        # Redraw charts to apply theme changes
+        self.load_data()
